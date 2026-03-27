@@ -1,7 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useForm } from "@tanstack/react-form";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
   Table,
@@ -22,8 +23,7 @@ interface CompareFormData {
   seq1: string;
   seq2: string;
   type: SequenceType;
-  substring: string;
-  enableSubstring: boolean;
+  substrings: string[];
 }
 
 const STORAGE_KEY = "biolab-compare-tab";
@@ -32,7 +32,7 @@ export function SequenceComparePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [stored, setStored, clearStored] = useLocalStorage<CompareFormData>(
     STORAGE_KEY,
-    { seq1: "", seq2: "", type: "DNA", substring: "", enableSubstring: false }
+    { seq1: "", seq2: "", type: "DNA", substrings: [] }
   );
 
   const form = useForm({
@@ -40,7 +40,10 @@ export function SequenceComparePage() {
     onSubmit: () => {},
   });
 
-  const { seq1, seq2, type: currentType, substring, enableSubstring } = form.state.values;
+  const { seq1, seq2, type: currentType, substrings = [] } = form.state.values;
+
+  // Local state for the new substring input
+  const [newSubstring, setNewSubstring] = useState("");
 
   // Handle incoming params from ReverseComplement "Send to Compare"
   useEffect(() => {
@@ -57,12 +60,9 @@ export function SequenceComparePage() {
         seq1: paramSeq1 || seq1,
         seq2: paramSeq2 || seq2,
         type: paramType || currentType,
-        substring,
-        enableSubstring,
+        substrings,
       };
       setStored(newData);
-
-      // clear search params after consuming
       setSearchParams({}, { replace: true });
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -82,26 +82,47 @@ export function SequenceComparePage() {
   const gaps = Math.abs(c1.length - c2.length);
   const identity = maxLen ? ((matches / maxLen) * 100).toFixed(1) : "0.0";
 
-  const sub1 = enableSubstring && substring ? countSubstring(c1, substring) : null;
-  const sub2 = enableSubstring && substring ? countSubstring(c2, substring) : null;
+  // Compute substring counts for all substrings
+  const substringResults = substrings.map((sub) => {
+    const cleaned = cleanSequence(sub);
+    return {
+      substring: cleaned,
+      countA: cleaned ? countSubstring(c1, cleaned) : 0,
+      countB: cleaned ? countSubstring(c2, cleaned) : 0,
+    };
+  });
 
   const persist = (updates: Partial<CompareFormData>) => {
     setStored({
       seq1,
       seq2,
       type: currentType,
-      substring,
-      enableSubstring,
+      substrings,
       ...updates,
     });
+  };
+
+  const addSubstring = () => {
+    const cleaned = cleanSequence(newSubstring);
+    if (!cleaned) return;
+    const updated = [...substrings, cleaned];
+    form.setFieldValue("substrings", updated);
+    persist({ substrings: updated });
+    setNewSubstring("");
+  };
+
+  const removeSubstring = (index: number) => {
+    const updated = substrings.filter((_, i) => i !== index);
+    form.setFieldValue("substrings", updated);
+    persist({ substrings: updated });
   };
 
   const handleClear = () => {
     form.setFieldValue("seq1", "");
     form.setFieldValue("seq2", "");
     form.setFieldValue("type", "DNA");
-    form.setFieldValue("substring", "");
-    form.setFieldValue("enableSubstring", false);
+    form.setFieldValue("substrings", []);
+    setNewSubstring("");
     clearStored();
   };
 
@@ -147,41 +168,56 @@ export function SequenceComparePage() {
         </form.Field>
       </div>
 
-      {/* Substring counting option */}
-      <div className="flex items-center gap-3">
-        <label className="flex items-center gap-2 text-sm cursor-pointer">
-          <input
-            type="checkbox"
-            checked={enableSubstring}
-            onChange={(e) => {
-              form.setFieldValue("enableSubstring", e.target.checked);
-              persist({ enableSubstring: e.target.checked });
+      {/* Substring counting — multiple substrings */}
+      <div className="space-y-3">
+        <Label className="text-sm font-medium">Substring Counts</Label>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <Input
+            value={newSubstring}
+            onChange={(e) => setNewSubstring(e.target.value.toUpperCase())}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addSubstring();
+              }
             }}
-            className="rounded"
+            placeholder="Enter substring to count (e.g., ATG)..."
+            className="font-mono text-sm flex-1"
           />
-          Count substring occurrences
-        </label>
-        {enableSubstring && (
-          <form.Field name="substring">
-            {(field) => (
-              <Input
-                value={field.state.value}
-                onChange={(e) => {
-                  const v = e.target.value.toUpperCase();
-                  field.handleChange(v);
-                  persist({ substring: v });
-                }}
-                placeholder="Substring..."
-                className="w-40 h-8 font-mono text-xs"
-              />
-            )}
-          </form.Field>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={addSubstring}
+            disabled={!cleanSequence(newSubstring)}
+            className="shrink-0"
+          >
+            + Add
+          </Button>
+        </div>
+        {substrings.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {substrings.map((sub, i) => (
+              <span
+                key={i}
+                className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-xs font-mono font-medium"
+              >
+                {sub}
+                <button
+                  onClick={() => removeSubstring(i)}
+                  className="text-muted-foreground hover:text-destructive transition-colors ml-0.5"
+                  aria-label={`Remove ${sub}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
         )}
       </div>
 
       {/* Results table */}
       {(c1 || c2) && (
-        <div className="rounded-lg border overflow-hidden">
+        <div className="rounded-lg border overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow className="bg-muted/50">
@@ -226,20 +262,20 @@ export function SequenceComparePage() {
                   {gaps}
                 </TableCell>
               </TableRow>
-              {sub1 !== null && sub2 !== null && (
-                <TableRow>
+              {substringResults.map((sr, i) => (
+                <TableRow key={i}>
                   <TableCell className="font-medium">
-                    <Label className="text-xs text-muted-foreground">
-                      "{cleanSequence(substring)}" count
-                    </Label>
+                    <span className="text-xs text-muted-foreground">
+                      "{sr.substring}" count
+                    </span>
                   </TableCell>
-                  <TableCell className="text-right font-mono">{sub1}</TableCell>
-                  <TableCell className="text-right font-mono">{sub2}</TableCell>
+                  <TableCell className="text-right font-mono">{sr.countA}</TableCell>
+                  <TableCell className="text-right font-mono">{sr.countB}</TableCell>
                   <TableCell className="text-right font-mono text-muted-foreground">
-                    Δ {Math.abs(sub1 - sub2)}
+                    Δ {Math.abs(sr.countA - sr.countB)}
                   </TableCell>
                 </TableRow>
-              )}
+              ))}
             </TableBody>
           </Table>
         </div>
